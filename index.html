@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Пробег кроссовок</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#fff);--fg:var(--tg-theme-text-color,#17212b);--mut:var(--tg-theme-hint-color,#6d7883);--box:var(--tg-theme-secondary-bg-color,#eef1f4);--btn:var(--tg-theme-button-color,#1d5fd1);--bt:var(--tg-theme-button-text-color,#fff)}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif}
+input,textarea,button{font:inherit;box-sizing:border-box;width:100%;border:0;border-radius:10px;padding:12px;margin:0 0 8px;background:var(--box);color:var(--fg)}
+button{cursor:pointer}
+.main{background:var(--btn);color:var(--bt)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px;text-align:left}
+.km{font-size:22px;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<div id="app">Загружаю…</div>
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+const cloud = tg && tg.initData && tg.isVersionAtLeast('6.9') ? tg.CloudStorage : null;
+if (tg) { tg.ready(); tg.expand(); }
+const app = document.getElementById('app');
+let shoes = [];
+const photos = {};
+
+// миниатюра не больше 4096 знаков: столько вмещает одна запись в облаке Telegram
+async function shrink(file) {
+  const img = await createImageBitmap(file);
+  const side = Math.min(img.width, img.height);
+  const c = document.createElement('canvas');
+  for (const size of [160, 128, 96, 72, 48]) {
+    c.width = c.height = size;
+    c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, size, size);
+    for (const q of [0.7, 0.5, 0.35]) {
+      const url = c.toDataURL('image/jpeg', q);
+      if (url.length <= 4096) return url;
+    }
+  }
+  throw 'не получилось сжать это фото';
+}
+const pic = (id, size) => photos[id]
+  ? `<img src="${photos[id]}" alt="" width="${size}" height="${size}" style="border-radius:10px;flex:none">` : '';
+function hello() {
+  const u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+  if (!u) return '';
+  const img = u.photo_url ? `<img src="${esc(u.photo_url)}" alt="" width="48" height="48" style="border-radius:50%">` : '';
+  return `<div class="row" style="justify-content:flex-start">${img}<b>${esc(u.first_name)}</b></div>`;
+}
+
+const call = (method, ...args) => new Promise((ok, no) =>
+  cloud[method](...args, (err, res) => err ? no(err) : ok(res)));
+
+async function load() {
+  if (cloud) {
+    const keys = (await call('getKeys')).filter(k => k.startsWith('s_'));
+    const data = keys.length ? await call('getItems', keys) : {};
+    shoes = keys.map(k => JSON.parse(data[k]));
+    const pk = (await call('getKeys')).filter(k => k.startsWith('p_'));
+    if (pk.length) {
+      const got = await call('getItems', pk);
+      pk.forEach(k => photos[k.slice(2)] = got[k]);
+    }
+  } else {
+    shoes = JSON.parse(localStorage.getItem('shoes') || '[]');
+    for (const x of shoes) photos[x.id] = localStorage.getItem('p_' + x.id);
+  }
+  // пары из первой версии: пробег оказался в поле прозвища
+  for (const x of shoes) {
+    if (!('nick' in x)) continue;
+    const km = num(String(x.nick).replace(/\s|км/g, ''));
+    if (!x.start && km > 0) x.start = km;
+    delete x.nick;
+    await save(x);
+  }
+}
+
+async function save(s) {
+  const value = JSON.stringify(s);
+  if (value.length > 4096) throw 'История этой пары заполнена';
+  if (cloud) await call('setItem', 's_' + s.id, value);
+  else localStorage.setItem('shoes', JSON.stringify(shoes));
+}
+
+const total = s => Math.round((s.start + s.runs.reduce((a, r) => a + r[1], 0)) * 10) / 10;
+const last = s => s.runs.reduce((a, r) => r[0] > a ? r[0] : a, '');
+const num = v => Number(String(v).trim().replace(',', '.'));
+const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const $ = id => document.getElementById(id);
+const fail = e => alert('Не получилось: ' + e);
+
+// бренд: первое слово названия, кроме составных брендов
+function stats() {
+  const count = {};
+  for (const s of shoes) {
+    const brand = (s.name.match(/^(the north face|new balance|under armou?r|hoka one one|li[- ]ning)/i)
+      || [s.name.split(/\s+/)[0]])[0];
+    const key = brand.toLowerCase();
+    count[key] = count[key] || { brand, n: 0 };
+    count[key].n++;
+  }
+  const max = Math.max(0, ...Object.values(count).map(c => c.n));
+  const top = Object.values(count).filter(c => c.n === max).map(c => esc(c.brand)).join(', ');
+  const km = Math.max(0, ...shoes.map(total));
+  const long = shoes.filter(s => total(s) === km).map(s => esc(s.name)).join(', ');
+  return `<p>Всего пар: <b>${shoes.length}</b><br>Потрачено: <b>${shoes.filter(s => s.worn).length}</b>` +
+    (max ? `<br>Больше всего: <b>${top}</b> (пар: ${max})` : '') +
+    (km ? `<br>Самый большой пробег: <b>${long}</b> (${km} км)` : '') + '</p>';
+}
+
+function totals() {
+  const periods = [...new Set([today().slice(0, 7), today().slice(0, 4),
+    ...shoes.flatMap(s => s.runs.flatMap(r => [r[0].slice(0, 7), r[0].slice(0, 4)]))])]
+    .sort().reverse();
+  const label = p => p.length === 4 ? p + ' год' : p.slice(5) + '.' + p.slice(0, 4);
+  app.innerHTML = `<button id="back">Назад</button><h2>Итоги</h2>
+    <select id="period" style="font:inherit;width:100%;padding:12px">${periods.map(p =>
+      `<option value="${p}">${label(p)}</option>`).join('')}</select>
+    <div id="out"></div>`;
+  $('back').onclick = home;
+  $('period').value = today().slice(0, 7);
+  const draw = () => {
+    const round = n => Math.round(n * 10) / 10;
+    const list = shoes.map(s => {
+      const runs = s.runs.filter(r => r[0].startsWith($('period').value));
+      return { name: s.name, n: runs.length, km: runs.reduce((a, r) => a + r[1], 0) };
+    }).filter(x => x.n).sort((a, b) => b.km - a.km);
+    $('out').innerHTML = `<p class="km">${round(list.reduce((a, x) => a + x.km, 0))} км</p>
+      <p>Пробежек: ${list.reduce((a, x) => a + x.n, 0)}<br>Пар в деле: ${list.length}</p>` +
+      list.map(x => `<p>${esc(x.name)}: <b>${round(x.km)} км</b>, пробежек: ${x.n}</p>`).join('');
+  };
+  $('period').onchange = draw;
+  draw();
+}
+
+function home() {
+  app.innerHTML = hello() + stats() + `<input id="q" placeholder="Найти пару">
+    <button id="totals">Итоги месяца и года</button>
+    <div id="list"></div>
+    <button class="main" id="add">Добавить пары</button>
+    <button id="copy">Скопировать резервную копию</button>`;
+  const draw = () => {
+    const q = $('q').value.toLowerCase();
+    const found = shoes.filter(s => s.name.toLowerCase().includes(q))
+      .sort((a, b) => !!a.worn - !!b.worn || last(b).localeCompare(last(a)) || a.name.localeCompare(b.name));
+    $('list').innerHTML = found.map(s => `<button class="row" data-id="${s.id}">
+      ${pic(s.id, 48)}<span style="flex:1">${esc(s.name)}${s.worn ? '<br><b>Потрачено</b>' : ''}</span>
+      <span class="km">${total(s)} км</span></button>`).join('')
+      || '<p>Здесь пока пусто. Нажми «Добавить пары».</p>';
+    $('list').querySelectorAll('button').forEach(b =>
+      b.onclick = () => card(shoes.find(s => s.id === b.dataset.id)));
+  };
+  $('q').oninput = draw;
+  $('add').onclick = adding;
+  $('totals').onclick = totals;
+  $('copy').onclick = () => navigator.clipboard.writeText(JSON.stringify(shoes))
+    .then(() => alert('Скопировано. Вставь в «Избранное».'), () => {
+      app.innerHTML = '<p>Выдели весь текст и скопируй.</p><textarea rows="15" readonly></textarea><button>Назад</button>';
+      app.querySelector('textarea').value = JSON.stringify(shoes);
+      app.querySelector('button').onclick = home;
+    });
+  draw();
+}
+
+function card(s) {
+  app.innerHTML = `<button id="back">Назад</button>
+    <h2>${esc(s.name)}</h2>${pic(s.id, 160)}
+    <p>${photos[s.id] ? 'Заменить фото' : 'Добавить фото'}</p>
+    <input id="photo" type="file" accept="image/*"><p class="km">${total(s)} км</p>
+    <button id="worn">${s.worn ? 'Потрачено. Вернуть в строй' : 'Отметить «Потрачено»'}</button>
+    <input id="km" inputmode="decimal" placeholder="Сколько км пробежал">
+    <input id="date" type="date" value="${today()}">
+    <button class="main" id="ok">Сохранить пробежку</button>
+    ${s.runs.map((r, i) => `<button class="row" data-i="${i}">
+      <span>${r[0]}</span><span>${r[1]} км, удалить</span></button>`).reverse().join('')}
+    <h3>События</h3>
+    ${(s.events || []).map((ev, i) => `<button class="row" data-e="${i}">
+      <span>${esc(ev[0])}<br><b>${esc(ev[1])}</b></span><span>удалить</span></button>`).join('')}
+    <input id="event" placeholder="Событие, например Московский марафон">
+    <input id="time" placeholder="Время, например 3:43:50">
+    <button class="main" id="addev">Сохранить событие</button>
+    <p>Название пары</p>
+    <input id="name" value="${esc(s.name)}">
+    <button id="rename">Сохранить название</button>
+    <button id="del">Удалить пару</button>`;
+  $('back').onclick = home;
+  if (s.worn) ['km', 'date', 'ok'].forEach(id => $(id).hidden = true);
+  $('worn').onclick = async () => {
+    s.worn = !s.worn;
+    try { await save(s); } catch (e) { s.worn = !s.worn; fail(e); }
+    card(s);
+  };
+  $('addev').onclick = async () => {
+    const name = $('event').value.trim(), time = $('time').value.trim();
+    if (!name) return alert('Введи название события');
+    $('addev').disabled = true;
+    s.events = s.events || [];
+    s.events.push([name, time]);
+    try { await save(s); } catch (e) { s.events.pop(); fail(e); }
+    card(s);
+  };
+  app.querySelectorAll('[data-e]').forEach(b => b.onclick = async () => {
+    if (!confirm('Удалить это событие?')) return;
+    const [old] = s.events.splice(b.dataset.e, 1);
+    try { await save(s); } catch (e) { s.events.splice(b.dataset.e, 0, old); fail(e); }
+    card(s);
+  });
+  $('photo').onchange = async () => {
+    try {
+      const url = await shrink($('photo').files[0]);
+      if (cloud) await call('setItem', 'p_' + s.id, url);
+      else localStorage.setItem('p_' + s.id, url);
+      photos[s.id] = url;
+      card(s);
+    } catch (e) { fail(e); }
+  };
+  $('rename').onclick = async () => {
+    const old = s.name, name = $('name').value.trim();
+    if (!name) return alert('Введи название');
+    s.name = name;
+    try { await save(s); } catch (e) { s.name = old; fail(e); }
+    card(s);
+  };
+  let sure = false;
+  $('del').onclick = async () => {
+    if (!sure) { sure = true; $('del').textContent = 'Нажми ещё раз, чтобы удалить вместе с историей'; return; }
+    const i = shoes.indexOf(s);
+    shoes.splice(i, 1);
+    try {
+      if (cloud) { await call('removeItem', 's_' + s.id); await call('removeItem', 'p_' + s.id); }
+      else { localStorage.setItem('shoes', JSON.stringify(shoes)); localStorage.removeItem('p_' + s.id); }
+    } catch (e) { shoes.splice(i, 0, s); return fail(e); }
+    home();
+  };
+  $('ok').onclick = async () => {
+    const km = num($('km').value);
+    if (!(km > 0 && km <= 300)) return alert('Введи километры, например 10,4');
+    $('ok').disabled = true;
+    s.runs.push([$('date').value || today(), km]);
+    try { await save(s); } catch (e) { s.runs.pop(); fail(e); }
+    card(s);
+  };
+  app.querySelectorAll('[data-i]').forEach(b => b.onclick = async () => {
+    if (!confirm('Удалить эту запись?')) return;
+    const [old] = s.runs.splice(b.dataset.i, 1);
+    try { await save(s); } catch (e) { s.runs.splice(b.dataset.i, 0, old); fail(e); }
+    card(s);
+  });
+}
+
+function adding() {
+  app.innerHTML = `<button id="back">Назад</button>
+    <p>Каждая пара с новой строки:<br>Скопируй из таблицы две колонки: название и пробег</p>
+    <textarea id="t" rows="12" placeholder="New Balance 1080; 250"></textarea>
+    <button class="main" id="ok">Добавить</button>`;
+  $('back').onclick = home;
+  $('ok').onclick = async () => {
+    $('ok').disabled = true;
+    const lines = $('t').value.split('\n').filter(l => l.trim());
+    try {
+      if ($('t').value.trim().startsWith('[')) {
+        for (const c of JSON.parse($('t').value)) {
+          const same = x => x.id === c.id || (x.id.startsWith('tnf') && x.name === c.name);
+          for (const x of shoes.filter(same)) {
+            shoes.splice(shoes.indexOf(x), 1);
+            if (cloud && x.id !== c.id) await call('removeItem', 's_' + x.id);
+          }
+          shoes.push(c);
+          await save(c);
+        }
+        return home();
+      }
+      while (lines.length) {
+        const cols = lines[0].split(/[\t;]/).map(x => x.trim()).filter(Boolean);
+        const start = cols.length > 1 ? cols.pop().replace(/\s|км/g, '') : '';
+        const name = cols.join(' ');
+        if (!(num(start) >= 0) || !start) throw 'не понял пробег в строке «' + lines[0] + '»';
+        const s = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          name, start: num(start) || 0, runs: [] };
+        shoes.push(s);
+        try { await save(s); } catch (e) { shoes.pop(); throw e; }
+        lines.shift();
+      }
+      home();
+    } catch (e) {
+      $('t').value = lines.join('\n');
+      $('ok').disabled = false;
+      fail(e);
+    }
+  };
+}
+
+load().then(home, e => app.textContent = 'Не удалось загрузить данные: ' + e);
+</script>
+</body>
+</html>
